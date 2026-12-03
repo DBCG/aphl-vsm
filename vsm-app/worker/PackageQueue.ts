@@ -10,6 +10,7 @@ import { logSimpleError } from '@/helpers/server/simpleHapiError'
 import Queue from 'bull'
 import { addTerminologyEndpointToParameters } from '@/helpers/fhirResourceHelper'
 import { convertBundleToCSVHelper } from '@/helpers/convertBundleToCSVHelper'
+import { resolveAsyncResponse } from '@/helpers/server/fhirAsyncOperation'
 
 const PackageQueue = new Queue('exportProgram', QUEUE_OPTIONS)
 
@@ -109,26 +110,25 @@ PackageQueue.process(async function (job: any, done) {
       throw 'cause' in err ? err.cause : err
     }
 
-    let response: fhir4.Bundle | fhir4.OperationOutcome | string
-    if (initialResponse.status === 202) {
-      const statusUrl = initialResponse.headers.get('Content-Location')
-      if (!statusUrl) {
-        throw new Error('Server returned 202 but no Content-Location header for async polling')
+    const wasAsync = initialResponse.status === 202
+    const finalResponse = await resolveAsyncResponse(initialResponse, '$package', { format: userDesiredFormat })
+    if (!finalResponse.ok) {
+      if (wasAsync) {
+        const errorText = await finalResponse.text()
+        throw new Error(`Async $package poll failed with status ${finalResponse.status}: ${errorText}`)
       }
-      Logger.getLogger().info(`Async $package accepted, polling status at: ${statusUrl}`)
-      response = await pollAsyncPackage(statusUrl, userDesiredFormat)
-    } else if (initialResponse.ok) {
-      if (userDesiredFormat === 'json') {
-        try {
-          response = (await initialResponse.json()) as fhir4.Bundle | fhir4.OperationOutcome
-        } catch (e) {
-          response = await initialResponse.text()
-        }
-      } else {
-        response = await initialResponse.text()
+      throw new Error(`HTTP error: ${finalResponse.status} ${finalResponse.statusText}`)
+    }
+    let response: fhir4.Bundle | fhir4.OperationOutcome | string
+    if (userDesiredFormat === 'json') {
+      try {
+        response = (await finalResponse.json()) as fhir4.Bundle | fhir4.OperationOutcome
+      } catch (e) {
+        logSimpleError(e)
+        response = await finalResponse.text()
       }
     } else {
-      throw new Error(`HTTP error: ${initialResponse.status} ${initialResponse.statusText}`)
+      response = await finalResponse.text()
     }
     if (
       (typeof response !== 'string' && response.resourceType === 'OperationOutcome') ||
@@ -164,46 +164,5 @@ PackageQueue.process(async function (job: any, done) {
     return done(null, { error: errorMsg })
   }
 })
-
-const ASYNC_POLL_INTERVAL_MS = 10000
-const ASYNC_MAX_POLL_ATTEMPTS = 720 // 2 hours at 10s intervals
-
-const pollAsyncPackage = async (statusUrl: string, format: string): Promise<fhir4.Bundle | fhir4.OperationOutcome | string> => {
-  for (let attempt = 0; attempt < ASYNC_MAX_POLL_ATTEMPTS; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, ASYNC_POLL_INTERVAL_MS))
-
-    const pollResponse = await f(statusUrl, {
-      method: 'GET',
-      dispatcher: new Agent({
-        connectTimeout: 24 * 60 * 60 * 1000,
-        headersTimeout: 24 * 60 * 60 * 1000,
-        keepAliveTimeout: 24 * 60 * 60 * 1000,
-        keepAliveMaxTimeout: 24 * 60 * 60 * 1000
-      }),
-      headers: { ...FhirClient.getInstance().customHeaders }
-    })
-
-    if (pollResponse.status === 200) {
-      Logger.getLogger().info('Async $package operation complete')
-      if (format === 'json') {
-        try {
-          return (await pollResponse.json()) as fhir4.Bundle | fhir4.OperationOutcome
-        } catch (e) {
-          return await pollResponse.text()
-        }
-      } else {
-        return await pollResponse.text()
-      }
-    } else if (pollResponse.status === 202) {
-      const progress = pollResponse.headers.get('X-Progress')
-      Logger.getLogger().info(`Async $package still processing${progress ? ': ' + progress : ''}`)
-    } else {
-      const errorText = await pollResponse.text()
-      throw new Error(`Async $package poll failed with status ${pollResponse.status}: ${errorText}`)
-    }
-  }
-
-  throw new Error('Async $package operation timed out after maximum poll attempts')
-}
 
 export default PackageQueue

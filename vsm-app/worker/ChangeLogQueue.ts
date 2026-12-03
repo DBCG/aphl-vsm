@@ -55,24 +55,31 @@ ChangeLogQueue.process(async function (job: any, done) {
       }
     ]
   }
-  const input = await addTerminologyEndpointToParameters({parameters, userId})
-  const changelogData = await changeLogDiffOperation(baseProgramId, targetProgramId, input) as fhir4.OperationOutcome | fhir4.Binary
   const cache = await Cache.getInstance()
+  try {
+    const input = await addTerminologyEndpointToParameters({parameters, userId})
+    const changelogData = await changeLogDiffOperation(baseProgramId, targetProgramId, input)
 
-  if (changelogData?.resourceType === 'OperationOutcome') {
-    const error = changelogData?.issue?.map((e) => e?.diagnostics!).join(', ') || 'Error encountered while generating Comparison data'
+    if (changelogData?.resourceType === 'OperationOutcome') {
+      const error = changelogData?.issue?.map((e) => e?.diagnostics!).join(', ') || 'Error encountered while generating Comparison data'
+      await cache.hset(cacheKey, 'status', JOB_STATUS.FAILED, 'error', error)
+      done(null, { error })
+    } else if (changelogData?.resourceType === 'Binary') {
+      await cache.hset(cacheKey, 'status', JOB_STATUS.COMPLETED)
+      const data = atob(changelogData.data!)
+      done(null, data)
+    } else {
+      Logger.getLogger().error('Unknown error while generating Comparison data')
+      Logger.getLogger().error(JSON.stringify(changelogData))
+      await cache.hset(cacheKey, 'status', JOB_STATUS.FAILED, 'error', 'Unknown error while generating Comparison data')
+      done(null, { error: 'Unknown error while generating Comparison data' })
+    }
+  } catch (err: any) {
+    // Network failures, unparseable bodies and async poll timeouts would otherwise leave the job IN_PROGRESS
+    const error = err?.message || String(err) || 'Unknown error while generating Comparison data'
+    Logger.getLogger().error(`Error while generating Comparison data: ${error}`)
     await cache.hset(cacheKey, 'status', JOB_STATUS.FAILED, 'error', error)
     done(null, { error })
-  } else if (changelogData?.resourceType === 'Binary') {
-
-    await cache.hset(cacheKey, 'status', JOB_STATUS.COMPLETED)
-    const data = atob(changelogData.data!)
-    done(null, data)
-  } else {
-    Logger.getLogger().error('Unknown error while generating Comparison data')
-    Logger.getLogger().error(JSON.stringify(changelogData))
-    await cache.hset(cacheKey, 'status', JOB_STATUS.FAILED, 'error', 'Unknown error while generating Comparison data')
-    done(null, { error: 'Unknown error while generating Comparison data' })
   }
 })
 
