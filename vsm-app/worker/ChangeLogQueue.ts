@@ -30,7 +30,11 @@ ChangeLogQueue.add = async function (...args) {
   return job
 }
 
-ChangeLogQueue.process(async function (job: any, done) {
+// HAPI does the work and this worker only polls for the result, so several changelogs can run at once.
+// Kept low because each run makes thousands of VSAC expansions, and below HAPIs changelog pool (10 threads).
+const CHANGELOG_CONCURRENCY = 3
+
+ChangeLogQueue.process(CHANGELOG_CONCURRENCY, async function (job: any, done) {
   const { baseProgramId, targetProgramId, userId } = job.data
   const cacheKey = `user:${userId}:job:${job.id}`
 

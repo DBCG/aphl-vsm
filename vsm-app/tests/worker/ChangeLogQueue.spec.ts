@@ -3,10 +3,13 @@
  */
 
 let capturedProcessor: (job: any, done: jest.Mock) => Promise<any>
+let capturedConcurrency: number | undefined
 jest.mock('bull', () =>
   jest.fn().mockImplementation(() => ({
-    process: jest.fn((fn: any) => {
-      capturedProcessor = fn
+    // Bull accepts process(handler) or process(concurrency, handler); the handler is always last
+    process: jest.fn((...args: any[]) => {
+      capturedProcessor = args[args.length - 1]
+      capturedConcurrency = typeof args[0] === 'number' ? args[0] : undefined
     }),
     add: jest.fn()
   }))
@@ -49,6 +52,10 @@ beforeEach(() => {
 })
 
 describe('ChangeLogQueue', () => {
+  it('processes up to 3 changelog jobs at once', () => {
+    expect(capturedConcurrency).toBe(3)
+  })
+
   it('completes with the decoded Binary payload', async () => {
     mockChangeLogDiffOperation.mockResolvedValue({ resourceType: 'Binary', data: btoa('{"changes":[]}') })
     const done = jest.fn()
