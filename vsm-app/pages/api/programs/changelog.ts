@@ -44,7 +44,9 @@ const generateChangelog = async (req: NextApiRequest, res: NextApiResponse, sess
           await ChangeLogQueue.getJob(job.jobId).then((job) => job?.remove())
           break
         } else {
-          Logger.getLogger().info('Does not need to reprocess, changeLog job already exists,  sending results')
+          Logger.getLogger().info(
+            `Returning existing changelog job ${job.jobId} for Library/${baseProgramId} -> Library/${targetProgramId}.`
+          )
           const finishedJob = await ChangeLogQueue.getJob(job.jobId)
           return res.status(200).json(finishedJob)
         }

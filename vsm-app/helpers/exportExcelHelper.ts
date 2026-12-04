@@ -4,6 +4,7 @@ import { getVsSteward, getVsAuthor, getOid } from '@/helpers/valueSetHelpers'
 import { fetchByCanonical } from '@/helpers/server/serverValueSetHelper'
 import { times, uniq } from 'lodash'
 import { Agent, fetch as f } from 'undici'
+import { resolveAsyncResponse } from '@/helpers/server/fhirAsyncOperation'
 import {getReleaseLabel} from "@/helpers/libraryHelpers";
 import { CODE_CHANGE_TEXT, CONDITION_CHANGE_TEXT, LEAF_CHANGE_TEXT, changeText } from './createTables'
 interface CollectedChange extends ChangeValue {
@@ -118,7 +119,7 @@ const autosortTable = (table: ExcelJS.Table, tableRows: ExcelJS.Rows, sheet: Exc
 }
 
 const changeLogDiffOperation = async (sourceId: string, targetId: string, input: fhir4.Parameters) => {
-  const changeJson = await f(`${FhirClient.getInstance().baseUrl}/Library/$create-changelog`, {
+  const initialResponse = await f(`${FhirClient.getInstance().baseUrl}/Library/$create-changelog`, {
     body: JSON.stringify(input),
     method: 'POST',
     dispatcher: new Agent({
@@ -130,11 +131,14 @@ const changeLogDiffOperation = async (sourceId: string, targetId: string, input:
     // @ts-ignore
     headers: {
       'Content-Type': 'application/fhir+json',
+      'Prefer': 'respond-async',
       ...FhirClient.getInstance().customHeaders
     }
-  }).then((response) => response.json())
+  })
+  // Servers without async support answer synchronously
+  const changeResponse = await resolveAsyncResponse(initialResponse, '$create-changelog')
 
-  return (changeJson!)
+  return (await changeResponse.json()) as fhir4.OperationOutcome | fhir4.Binary
 }
 
 /**
