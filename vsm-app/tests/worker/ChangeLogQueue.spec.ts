@@ -43,12 +43,13 @@ jest.mock('../../constants', () => ({
 
 require('../../worker/ChangeLogQueue')
 
-const job = { id: 'job-1', data: { baseProgramId: 'base', targetProgramId: 'target', userId: 'user-1' } }
+const job = { id: 'job-1', data: { baseProgramId: 'base', targetProgramId: 'target', userId: 'user-1' }, progress: jest.fn() }
 const cacheKey = 'user:user-1:job:job-1'
 
 beforeEach(() => {
   mockChangeLogDiffOperation.mockReset()
   mockHset.mockReset()
+  job.progress.mockReset()
 })
 
 describe('ChangeLogQueue', () => {
@@ -64,6 +65,7 @@ describe('ChangeLogQueue', () => {
 
     expect(mockHset).toHaveBeenCalledWith(cacheKey, 'status', 'completed')
     expect(done).toHaveBeenCalledWith(null, '{"changes":[]}')
+    expect(job.progress.mock.calls).toEqual([[1], [90], [100]])
   })
 
   it('fails with the OperationOutcome diagnostics of a failed async job', async () => {
@@ -77,6 +79,8 @@ describe('ChangeLogQueue', () => {
 
     expect(mockHset).toHaveBeenCalledWith(cacheKey, 'status', 'failed', 'error', 'Library/base not found')
     expect(done).toHaveBeenCalledWith(null, { error: 'Library/base not found' })
+    // Like PackageQueue, a failed job stops at the last checkpoint it reached
+    expect(job.progress.mock.calls).toEqual([[1], [90]])
   })
 
   it('marks the job failed instead of leaving it in progress when the operation throws', async () => {
@@ -93,5 +97,6 @@ describe('ChangeLogQueue', () => {
       'Async $create-changelog operation timed out after maximum poll attempts'
     )
     expect(done).toHaveBeenCalledWith(null, { error: 'Async $create-changelog operation timed out after maximum poll attempts' })
+    expect(job.progress.mock.calls).toEqual([[1]])
   })
 })

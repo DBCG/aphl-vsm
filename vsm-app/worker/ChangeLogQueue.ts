@@ -37,6 +37,7 @@ const CHANGELOG_CONCURRENCY = 3
 ChangeLogQueue.process(CHANGELOG_CONCURRENCY, async function (job: any, done) {
   const { baseProgramId, targetProgramId, userId } = job.data
   const cacheKey = `user:${userId}:job:${job.id}`
+  job.progress(1)
 
   const parameters: fhir4.Parameters = {
     resourceType: 'Parameters',
@@ -63,14 +64,16 @@ ChangeLogQueue.process(CHANGELOG_CONCURRENCY, async function (job: any, done) {
   try {
     const input = await addTerminologyEndpointToParameters({parameters, userId})
     const changelogData = await changeLogDiffOperation(baseProgramId, targetProgramId, input)
+    job.progress(90)
 
     if (changelogData?.resourceType === 'OperationOutcome') {
       const error = changelogData?.issue?.map((e) => e?.diagnostics!).join(', ') || 'Error encountered while generating Comparison data'
       await cache.hset(cacheKey, 'status', JOB_STATUS.FAILED, 'error', error)
       done(null, { error })
     } else if (changelogData?.resourceType === 'Binary') {
-      await cache.hset(cacheKey, 'status', JOB_STATUS.COMPLETED)
       const data = atob(changelogData.data!)
+      job.progress(100)
+      await cache.hset(cacheKey, 'status', JOB_STATUS.COMPLETED)
       done(null, data)
     } else {
       Logger.getLogger().error('Unknown error while generating Comparison data')
