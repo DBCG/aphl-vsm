@@ -43,9 +43,11 @@ ProgramReleaseQueue.process(async function (job: Queue.Job<ProgramReleaseQueueJo
       return
     }
 
-    if (releaseAsVersion) {
-      program.version = releaseAsVersion
-    }
+    // The version to release as: the one chosen in the release dialog, or else the draft's own.
+    // Don't set it on `program`. If the release fails, the error handling below saves `program`
+    // back to the server to remove the release label, and that save would then change the
+    // draft's version too
+    const versionToRelease = releaseAsVersion || program.version!
 
     const releasePayload = await addTerminologyEndpointToParameters({
       parameters: {
@@ -53,7 +55,7 @@ ProgramReleaseQueue.process(async function (job: Queue.Job<ProgramReleaseQueueJo
         parameter: [
           {
             name: 'version',
-            valueString: removeDraftFromVersionString(program.version!)
+            valueString: removeDraftFromVersionString(versionToRelease)
           },
           {
             name: 'versionBehavior',

@@ -124,7 +124,8 @@ const setReleaseLabel = (program: fhir4.Library, label: string = '') => {
 const removeReleaseLabel = (program: fhir4.Library) => {
   const clonedProgram = cloneDeep(program)
   const releaseLabelExtensionUrl = 'http://hl7.org/fhir/StructureDefinition/artifact-releaseLabel'
-  const libraryExtensionIndex = clonedProgram?.extension?.findIndex((ext) => ext?.url === releaseLabelExtensionUrl) || -1
+  // Use `??` as a label at index 0 must still be removed
+  const libraryExtensionIndex = clonedProgram?.extension?.findIndex((ext) => ext?.url === releaseLabelExtensionUrl) ?? -1
 
   if (clonedProgram?.extension && libraryExtensionIndex > -1) {
     clonedProgram.extension.splice(libraryExtensionIndex, 1)
