@@ -8,6 +8,7 @@ import { logSimpleError } from '@/helpers/server/simpleHapiError'
 import { removeReleaseLabel } from '@/helpers/libraryHelpers'
 import { addTerminologyEndpointToParameters } from '@/helpers/fhirResourceHelper'
 import Logger from '@/helpers/server/logger'
+import { resolveAsyncResponse } from '@/helpers/server/fhirAsyncOperation'
 import { ReleasePayload } from '@/components/modals/ReleaseModal'
 import { JOB_STATUS } from '@/constants'
 
@@ -23,6 +24,7 @@ ProgramReleaseQueue.process(async function (job: Queue.Job<ProgramReleaseQueueJo
 
   const cache = await Cache.getInstance()
   const cacheKey = `user:${userId}:job:${job.id}`
+  void job.progress(1)
 
   let program: fhir4.Library | undefined
 
@@ -77,7 +79,7 @@ ProgramReleaseQueue.process(async function (job: Queue.Job<ProgramReleaseQueueJo
     const url = `${FhirClient.getInstance().baseUrl}/Library/${programId as string}/$release`
     Logger.getLogger().info('Preparing for release of program id: ' + programId)
 
-    const response = await f(url, {
+    const initialResponse = await f(url, {
       body: JSON.stringify(releasePayload),
       method: 'POST',
       dispatcher: new Agent({
@@ -89,11 +91,17 @@ ProgramReleaseQueue.process(async function (job: Queue.Job<ProgramReleaseQueueJo
       // @ts-ignore
       headers: {
         ...FhirClient.getInstance().customHeaders,
-        'Content-Type': 'application/fhir+json'
+        'Content-Type': 'application/fhir+json',
+        Prefer: 'respond-async'
       }
     })
 
-    Logger.getLogger().info(`$release responded with status: ${response.status}`)
+    Logger.getLogger().info(`$release responded with status: ${initialResponse.status}`)
+
+    // Servers without async support answer synchronously. A failed async job ends with the
+    // status the synchronous call would have returned, so both paths share the handling below
+    const response = await resolveAsyncResponse(initialResponse, '$release')
+    void job.progress(90)
 
     if (!response.ok) {
       const errorText = await response.text()
@@ -116,6 +124,7 @@ ProgramReleaseQueue.process(async function (job: Queue.Job<ProgramReleaseQueueJo
       done(null, { error })
     } else {
       Logger.getLogger().info('Finished')
+      void job.progress(100)
       await cache.hset(cacheKey, 'status', JOB_STATUS.COMPLETED)
       return done(null, { response: 'Finished' })
     }
