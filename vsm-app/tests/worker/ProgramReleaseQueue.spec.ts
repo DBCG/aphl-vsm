@@ -75,9 +75,38 @@ const draftProgram = (): fhir4.Library => ({
 
 const jobFor = (releaseAsVersion: string) => ({
   id: 'job-1',
-  data: { releaseAsVersion, programId: '1891', releaseLabel: '1.0.1', latestFromTxServer: true, userId: 'user-1' }
+  data: { releaseAsVersion, programId: '1891', releaseLabel: '1.0.1', latestFromTxServer: true, userId: 'user-1' },
+  progress: jest.fn().mockResolvedValue(undefined)
 })
 const cacheKey = 'user:user-1:job:job-1'
+
+const STATUS_URL = 'http://fhir-server/$release-status?_jobId=abc'
+
+const fakeResponse = (status: number, body: any = {}, headers: Record<string, string> = {}) => ({
+  status,
+  ok: status >= 200 && status < 300,
+  headers: { get: (name: string) => headers[name] ?? null },
+  text: async () => JSON.stringify(body)
+})
+
+const accepted = () =>
+  fakeResponse(
+    202,
+    { resourceType: 'OperationOutcome', issue: [{ severity: 'information', code: 'informational' }] },
+    { 'Content-Location': STATUS_URL }
+  )
+
+// Fake timers so the 10 s waits between status polls pass at once
+const runWithPolling = async (job: ReturnType<typeof jobFor>, done: jest.Mock) => {
+  jest.useFakeTimers()
+  try {
+    const run = capturedProcessor(job, done)
+    await jest.runAllTimersAsync()
+    await run
+  } finally {
+    jest.useRealTimers()
+  }
+}
 
 const releasedVersion = () => {
   const [url, init] = mockUndiciFetch.mock.calls[0]
@@ -146,5 +175,86 @@ describe('ProgramReleaseQueue', () => {
     expect(written.version).toBe('1.6.3-draft')
     expect(written.extension?.some((e) => e.url === RELEASE_LABEL_URL)).toBe(false)
     expect(done).toHaveBeenCalledWith(null, { error: 'fetch failed' })
+  })
+
+  it('still completes, keeping the release label, when recording progress fails', async () => {
+    mockUndiciFetch.mockResolvedValue({ ok: true, status: 200 })
+    const job = jobFor('1.7.0')
+    // Handled here because the worker deliberately leaves it unhandled (`void`), and Jest fails a test on an unhandled rejection
+    job.progress.mockImplementation(() => {
+      const failed = Promise.reject(new Error('Missing key for job job-1. updateProgress'))
+      failed.catch(() => {})
+      return failed
+    })
+    const done = jest.fn()
+
+    await capturedProcessor(job, done)
+
+    expect(job.progress).toHaveBeenCalledTimes(3)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockHset).toHaveBeenCalledWith(cacheKey, 'status', 'completed')
+    expect(done).toHaveBeenCalledWith(null, { response: 'Finished' })
+  })
+
+  describe('when the server accepts the release for async processing', () => {
+    it('polls the status URL until the release finishes', async () => {
+      mockUndiciFetch
+        .mockResolvedValueOnce(accepted())
+        .mockResolvedValueOnce(fakeResponse(202, {}, { 'Content-Location': STATUS_URL }))
+        .mockResolvedValueOnce(fakeResponse(200, { resourceType: 'Bundle', type: 'transaction-response' }))
+      const job = jobFor('1.7.0')
+      const done = jest.fn()
+
+      await runWithPolling(job, done)
+
+      expect(mockUndiciFetch.mock.calls[0][1].headers).toEqual(expect.objectContaining({ Prefer: 'respond-async' }))
+      expect(releasedVersion()).toBe('1.7.0')
+      expect(mockUndiciFetch).toHaveBeenCalledTimes(3)
+      expect(mockUndiciFetch).toHaveBeenLastCalledWith(`${STATUS_URL}&_format=json`, expect.objectContaining({ method: 'GET' }))
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockHset).toHaveBeenCalledWith(cacheKey, 'status', 'completed')
+      expect(done).toHaveBeenCalledWith(null, { response: 'Finished' })
+      expect(job.progress.mock.calls).toEqual([[1], [90], [100]])
+    })
+
+    it('keeps the draft version and removes the release label when the async job fails', async () => {
+      mockUndiciFetch.mockResolvedValueOnce(accepted()).mockResolvedValueOnce(
+        fakeResponse(400, {
+          resourceType: 'OperationOutcome',
+          issue: [{ severity: 'error', code: 'exception', diagnostics: "Library/1891 does not have a status of 'draft'" }]
+        })
+      )
+      const job = jobFor('1.7.0')
+      const done = jest.fn()
+
+      await runWithPolling(job, done)
+
+      const written = programWrittenBack()
+      expect(written.version).toBe('1.6.3-draft')
+      expect(written.extension).toEqual([{ url: RELEASE_DESCRIPTION_URL, valueMarkdown: 'First release' }])
+      expect(mockHset).toHaveBeenCalledWith(
+        cacheKey,
+        'status',
+        'failed',
+        'error',
+        expect.stringContaining("does not have a status of 'draft'")
+      )
+      expect(job.progress.mock.calls).toEqual([[1], [90]])
+    })
+
+    it('keeps the draft version and removes the release label when a status poll throws', async () => {
+      mockUndiciFetch.mockResolvedValueOnce(accepted()).mockRejectedValueOnce(new Error('fetch failed'))
+      const job = jobFor('1.7.0')
+      const done = jest.fn()
+
+      await runWithPolling(job, done)
+
+      const written = programWrittenBack()
+      expect(written.version).toBe('1.6.3-draft')
+      expect(written.extension?.some((e) => e.url === RELEASE_LABEL_URL)).toBe(false)
+      expect(mockHset).toHaveBeenCalledWith(cacheKey, 'status', 'failed', 'error', 'fetch failed')
+      expect(done).toHaveBeenCalledWith(null, { error: 'fetch failed' })
+      expect(job.progress.mock.calls).toEqual([[1]])
+    })
   })
 })
